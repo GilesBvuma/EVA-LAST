@@ -9,7 +9,7 @@ const SCROLL_MULTIPLIER = 6;
 
 function getFrameUrl(index: number): string {
   const num = String(index + 1).padStart(3, '0');
-  return `/deck-animation/ezgif-frame-${num}.png`;
+  return `/deck-animation/ezgif-frame-${num}.jpg`;
 }
 
 // Section 1: 0.00 – 0.33  → hero intro
