@@ -3,13 +3,29 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { motion, AnimatePresence, useScroll, useTransform, MotionValue } from 'framer-motion';
 
-const TOTAL_FRAMES = 240;
+const DESKTOP_FRAMES = 120;
+const MOBILE_FRAMES  = 60;
+const MOBILE_BREAKPOINT = 768;
 // 3 sections × ~2 viewport heights each = 6 total
 const SCROLL_MULTIPLIER = 6;
+// How many frames to load before revealing the page
+const PRIORITY_COUNT = 20;
 
-function getFrameUrl(index: number): string {
+function isMobile(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth < MOBILE_BREAKPOINT;
+}
+
+function getFrameConfig() {
+  const mobile = isMobile();
+  return {
+    total: mobile ? MOBILE_FRAMES : DESKTOP_FRAMES,
+    dir: mobile ? '/deck-animation-mobile' : '/deck-animation-webp',
+  };
+}
+
+function getFrameUrl(dir: string, index: number): string {
   const num = String(index + 1).padStart(3, '0');
-  return `/deck-animation/ezgif-frame-${num}.jpg`;
+  return `${dir}/frame-${num}.webp`;
 }
 
 // Section 1: 0.00 – 0.33  → hero intro
@@ -41,6 +57,7 @@ export default function HeroCanvas() {
   const framesRef       = useRef<HTMLImageElement[]>([]);
   const currentFrameRef = useRef(0);          // float — interpolated position
   const targetFrameRef  = useRef(0);          // int   — where scroll wants to be
+  const totalFramesRef  = useRef(DESKTOP_FRAMES); // set on mount
   const rafRef          = useRef<number | null>(null);
   const isDrawingRef    = useRef(false);
 
@@ -81,38 +98,66 @@ export default function HeroCanvas() {
     ctx.drawImage(img, (cw - sw) / 2, (ch - sh) / 2, sw, sh);
   }, []);
 
-  // ── preload frames ────────────────────────────────────────────────────────
+  // ── preload frames (two-phase: priority + background) ──────────────────────
   useEffect(() => {
+    const { total, dir } = getFrameConfig();
+    totalFramesRef.current = total;
+
     let loaded = 0;
-    const images: HTMLImageElement[] = new Array(TOTAL_FRAMES);
+    const images: HTMLImageElement[] = new Array(total);
     framesRef.current = images;
-    const BATCH = 20;
-    let batchIndex = 0;
-    const loadBatch = () => {
-      const start = batchIndex * BATCH;
-      const end = Math.min(start + BATCH, TOTAL_FRAMES);
-      if (start >= TOTAL_FRAMES) return;
-      for (let i = start; i < end; i++) {
+
+    const loadImage = (i: number, highPriority: boolean): Promise<void> => {
+      return new Promise((resolve) => {
         const img = new Image();
-        img.decoding = 'async';
+        img.decoding = highPriority ? 'sync' : 'async';
         const done = () => {
           loaded++;
-          setLoadProgress(Math.round((loaded / TOTAL_FRAMES) * 100));
-          if (loaded === TOTAL_FRAMES) {
+          setLoadProgress(Math.round((loaded / total) * 100));
+          if (loaded === total) {
             setIsLoaded(true);
             setTimeout(() => setShowLoader(false), 600);
-            drawFrame(0);
           }
+          resolve();
         };
         img.onload = done;
         img.onerror = done;
-        img.src = getFrameUrl(i);
+        img.src = getFrameUrl(dir, i);
         images[i] = img;
-      }
-      batchIndex++;
-      if (batchIndex * BATCH < TOTAL_FRAMES) requestAnimationFrame(loadBatch);
+      });
     };
-    loadBatch();
+
+    // Phase 1: load first PRIORITY_COUNT frames immediately (high priority)
+    const priorityCount = Math.min(PRIORITY_COUNT, total);
+    const priorityPromises: Promise<void>[] = [];
+    for (let i = 0; i < priorityCount; i++) {
+      priorityPromises.push(loadImage(i, true));
+    }
+
+    // Phase 2: after priority frames load, lazy-load the rest in small batches
+    Promise.all(priorityPromises).then(() => {
+      // Show the page once priority frames are ready
+      drawFrame(0);
+      if (!isLoaded) {
+        // If all frames were priority (total <= PRIORITY_COUNT), already set
+        if (loaded >= total) return;
+      }
+
+      // Load remaining frames in batches of 10, staggered with rAF
+      const BATCH = 10;
+      let batchStart = priorityCount;
+      const loadNextBatch = () => {
+        const end = Math.min(batchStart + BATCH, total);
+        for (let i = batchStart; i < end; i++) {
+          loadImage(i, false);
+        }
+        batchStart = end;
+        if (batchStart < total) {
+          requestAnimationFrame(loadNextBatch);
+        }
+      };
+      requestAnimationFrame(loadNextBatch);
+    });
   }, [drawFrame]);
 
   // ── canvas resize ─────────────────────────────────────────────────────────
@@ -139,7 +184,7 @@ export default function HeroCanvas() {
       const relativeScroll    = window.scrollY - container.offsetTop;
       const scrollableDistance = container.offsetHeight - window.innerHeight;
       const progress  = Math.max(0, Math.min(1, relativeScroll / scrollableDistance));
-      targetFrameRef.current  = progress * (TOTAL_FRAMES - 1);
+      targetFrameRef.current  = progress * (totalFramesRef.current - 1);
     };
 
     // ── continuous RAF lerp loop ──────────────────────────────────────────
